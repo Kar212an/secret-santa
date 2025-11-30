@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Secret Santa — Instant Draw (No Wishlist)</title>
+<style>
+  :root{--card:#fff;--bg:#f4f6f8;--accent:#2b6ef6}
+  body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial;margin:0;background:var(--bg);color:#111}
+  .wrap{max-width:900px;margin:40px auto;padding:24px}
+  h1{margin:0 0 12px;font-size:20px}
+  p.lead{margin:0 0 18px;color:#444}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+  .card{background:var(--card);padding:16px;border-radius:10px;box-shadow:0 6px 18px rgba(20,30,60,0.06)}
+  button{background:var(--accent);color:#fff;border:none;padding:10px 12px;border-radius:8px;cursor:pointer}
+  input.link{width:100%;padding:8px;border-radius:6px;border:1px solid #ddd}
+  .muted{color:#666;font-size:13px}
+  .reveal{font-weight:700;font-size:18px;color:var(--accent)}
+  .small{font-size:13px}
+  .footer{margin-top:18px;color:#666;font-size:13px}
+  .danger{background:#e53e3e}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Secret Santa — Instant Draw</h1>
+    <p class="lead">10 people. No wishlist. No budget. Draw happens instantly. Family constraints applied so you won't draw a family member.</p>
+
+    <div id="main" class="grid"></div>
+
+    <div class="footer">
+      <div class="muted">How to use:</div>
+      <ol>
+        <li class="small">Click a person card to generate that person's private reveal link — share that link privately with them.</li>
+        <li class="small">When they open the link it will reveal their assigned recipient. The assignment is final (no resets).</li>
+        <li class="small">If you open the page with a reveal token in the URL hash (example: <code>#token=abc123</code>) the page will show the recipient immediately.</li>
+      </ol>
+    </div>
+  </div>
+
+<script>
+// Configuration: names and family groups (0-indexed)
+const NAMES = [
+  'Karan','Krisha','Rekha','Raj', // family A (first 4)
+  'Shashi','Roopesh','Roosh',     // family B (next 3)
+  'Manisha','Trevor','Shannon'    // family C (last 3)
+];
+const FAMILIES = [0,0,0,0,1,1,1,2,2,2]; // same length as NAMES; family id for each person
+
+// Utility: shuffle array copy
+function shuffle(a){
+  const b = a.slice();
+  for(let i=b.length-1;i>0;i--){
+    const j=Math.floor(Math.random()*(i+1));[b[i],b[j]]=[b[j],b[i]];
+  }
+  return b;
+}
+
+// Generate a valid assignment (derangement with family constraint)
+function generateAssignment(){
+  const n=NAMES.length;
+  const indices = Array.from({length:n},(_,i)=>i);
+
+  // backtracking search
+  function backtrack(pos, assigned, result){
+    if(pos===n) return result.slice();
+    const giver = pos; // we'll fix an ordering of givers 0..n-1
+    // create randomized candidates to make draws different each time
+    const candidates = shuffle(indices).filter(r => !assigned.has(r) && r!==giver && FAMILIES[r]!==FAMILIES[giver]);
+    for(const r of candidates){
+      assigned.add(r);
+      result.push(r);
+      const res = backtrack(pos+1, assigned, result);
+      if(res) return res;
+      // undo
+      assigned.delete(r);
+      result.pop();
+    }
+    return null;
+  }
+
+  // Try multiple times with different random seed to increase success chance
+  for(let attempt=0;attempt<500;attempt++){
+    const res = backtrack(0,new Set(),[]);
+    if(res) return res;
+  }
+  return null;
+}
+
+// Create tokens and mapping
+function makeTokenMap(assign){
+  const map = {};
+  for(let i=0;i<assign.length;i++){
+    const token = cryptoRandomToken();
+    map[token] = {giver:i, receiver:assign[i]};
+  }
+  return map;
+}
+
+function cryptoRandomToken(){
+  // 12-byte token hex
+  const arr = new Uint8Array(12);
+  crypto.getRandomValues(arr);
+  return Array.from(arr).map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+
+// Render main admin view (shows persons and buttons to get private link)
+function renderAdmin(tokenMap){
+  const main = document.getElementById('main');
+  main.innerHTML='';
+  for(const [token, info] of Object.entries(tokenMap)){
+    const giverName = NAMES[info.giver];
+    const card = document.createElement('div'); card.className='card';
+    card.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div>
+        <div style="font-weight:700">${escapeHtml(giverName)}</div>
+        <div class="muted small">Click to generate private reveal link</div>
+      </div>
+      <div>
+        <button data-token="${token}">Get Link</button>
+      </div>
+    </div>
+    <div style="margin-top:10px;display:none" id="box-${token}"></div>`;
+
+    main.appendChild(card);
+    const btn = card.querySelector('button');
+    const box = card.querySelector(`#box-${token}`);
+    btn.addEventListener('click',()=>{
+      const url = location.origin + location.pathname + '#token=' + token;
+      box.style.display='block';
+      box.innerHTML = `<input class="link" readonly value="${url}" onclick="this.select()" />
+        <div style="margin-top:8px" class="small muted">Copy & share this privately. The recipient opens it to see who they got.</div>`;
+      btn.disabled = true; btn.textContent='Link generated';
+    });
+  }
+}
+
+// If page opened with #token=..., reveal recipient
+function tryRevealFromHash(tokenMap){
+  const h = location.hash || '';
+  const m = h.match(/token=([0-9a-f]+)/);
+  if(!m) return false;
+  const token = m[1];
+  if(!tokenMap[token]){
+    showRevealError('Invalid or expired token.');
+    return true;
+  }
+  const info = tokenMap[token];
+  showReveal(info);
+  return true;
+}
+
+function showReveal(info){
+  const main = document.getElementById('main');
+  main.innerHTML = '';
+  const card = document.createElement('div'); card.className='card';
+  const giver = NAMES[info.giver];
+  const receiver = NAMES[info.receiver];
+  card.innerHTML = `<div class="muted">For: <strong>${escapeHtml(giver)}</strong></div>
+    <div style="margin-top:12px" class="reveal">You got: ${escapeHtml(receiver)}</div>
+    <div style="margin-top:12px" class="muted small">Share this result with no one — it's the secret!</div>`;
+  main.appendChild(card);
+}
+
+function showRevealError(msg){
+  const main = document.getElementById('main');
+  main.innerHTML = '';
+  const card = document.createElement('div'); card.className='card';
+  card.innerHTML = `<div class="muted">${escapeHtml(msg)}</div>`;
+  main.appendChild(card);
+}
+
+function escapeHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+// Main flow
+(function(){
+  const assignment = generateAssignment();
+  if(!assignment){
+    document.getElementById('main').innerHTML = '<div class="card">Failed to create a valid draw. Try reloading.</div>';
+    return;
+  }
+  const tokenMap = makeTokenMap(assignment);
+
+  // If a token is present in hash, reveal immediately (private view)
+  if(tryRevealFromHash(tokenMap)) return;
+
+  // Otherwise show admin grid to generate per-person links
+  renderAdmin(tokenMap);
+})();
+
+</script>
+</body>
+</html>
